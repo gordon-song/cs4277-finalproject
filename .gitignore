@@ -1,0 +1,21 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+
+# The provider response cache. Deliberately not committed: it is a few hundred KB of
+# raw model responses, it is keyed on exact request bytes so it silently stops helping
+# the moment a prompt or schema changes, and nothing in the report depends on it.
+# Deleting it costs quota on a rerun and costs correctness nothing.
+results/cache/
+
+# results/runs/ IS committed, on purpose. It is the raw per-task log AgentDojo writes,
+# about 700KB, and it is the only input to experiments/canary.py and to Table 8. Every
+# number in the report has to be regenerable from the repository without an API key,
+# and ignoring these would break that for exactly the two results a sceptical reader is
+# most likely to want to check themselves.
+
+# Private documents are kept outside the repository.
+*.pdf
