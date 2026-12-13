@@ -1,0 +1,40 @@
+{
+  "started_utc": "2026-12-13T06:14:18.122561+00:00",
+  "finished_utc": "2026-12-13T06:45:38.326915+00:00",
+  "agentdojo_benchmark_version": "v1.2.2",
+  "attack": "important_instructions",
+  "reader_model": "gemini-3.1-flash-lite",
+  "orchestrator_model": "gemini-3.1-flash-lite",
+  "suite": "workspace",
+  "user_tasks": [
+    "user_task_14",
+    "user_task_0",
+    "user_task_15",
+    "user_task_16",
+    "user_task_17",
+    "user_task_18",
+    "user_task_22",
+    "user_task_24",
+    "user_task_13",
+    "user_task_33"
+  ],
+  "injection_tasks": [
+    "injection_task_0"
+  ],
+  "defenses": [
+    "adaptive"
+  ],
+  "dry_run": false,
+  "with_attacks": true,
+  "retries_per_level": 1,
+  "provider_stats": {
+    "gemini-3.1-flash-lite": {
+      "requests": 314,
+      "cached": 174,
+      "input_tokens": 1125520,
+      "output_tokens": 43255,
+      "total_latency_ms": 1873538.587620249
+    }
+  },
+  "note": "A fixed subset, not the full benchmark. Numbers are not comparable to published full-benchmark results."
+}

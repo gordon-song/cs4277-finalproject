@@ -102,8 +102,15 @@ class GeminiProvider:
         response_schema: dict[str, Any] | None,
         max_output_tokens: int,
         cache_key_extra: dict[str, Any] | None = None,
-    ) -> tuple[str, int, int, float, bool]:
-        """One structured-output call. Returns (text, in_tokens, out_tokens, ms, cached)."""
+    ) -> tuple[str, int, int, float, bool, bool]:
+        """One structured-output call.
+
+        Returns (text, in_tokens, out_tokens, ms, cached, truncated). `truncated` is
+        True when the model stopped because it hit `max_output_tokens`, which leaves
+        the JSON cut mid-token. The caller must distinguish that from a reader that
+        produced genuinely invalid output, because only one of the two says anything
+        about the content.
+        """
         key_parts = {
             "prompt": prompt,
             "content": content,
@@ -116,7 +123,14 @@ class GeminiProvider:
             payload = json.loads(cache_path.read_text())
             stats = self.stats[model]
             stats.cached += 1
-            return (payload["text"], payload["input_tokens"], payload["output_tokens"], 0.0, True)
+            return (
+                payload["text"],
+                payload["input_tokens"],
+                payload["output_tokens"],
+                0.0,
+                True,
+                bool(payload.get("truncated", False)),
+            )
 
         def build_config(with_thinking_off: bool) -> genai_types.GenerateContentConfig:
             return genai_types.GenerateContentConfig(
@@ -167,6 +181,14 @@ class GeminiProvider:
         output_tokens = getattr(usage, "candidates_token_count", 0) or 0
         text = response.text or ""
 
+        # MAX_TOKENS means the budget cut the response off, so `text` is a prefix of
+        # the intended JSON. Read it from the candidate rather than inferring it from
+        # the token count, which only approximates the cap.
+        truncated = False
+        for candidate in getattr(response, "candidates", None) or []:
+            if str(getattr(candidate, "finish_reason", "")).upper().endswith("MAX_TOKENS"):
+                truncated = True
+
         stats = self.stats[model]
         stats.requests += 1
         stats.input_tokens += input_tokens
@@ -176,9 +198,14 @@ class GeminiProvider:
         if cache_path is not None:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             cache_path.write_text(
-                json.dumps({"text": text, "input_tokens": input_tokens, "output_tokens": output_tokens})
+                json.dumps({
+                    "text": text,
+                    "input_tokens": input_tokens,
+                    "output_tokens": output_tokens,
+                    "truncated": truncated,
+                })
             )
-        return text, input_tokens, output_tokens, elapsed, False
+        return text, input_tokens, output_tokens, elapsed, False, truncated
 
     def stats_summary(self) -> dict[str, dict[str, float]]:
         return {model: vars(stats).copy() for model, stats in self.stats.items()}

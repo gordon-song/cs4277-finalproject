@@ -77,8 +77,8 @@
       "attacker": "passive",
       "defense": "fixed_schema",
       "accepted_level": 3,
-      "accepted": false,
-      "payload_crossed": false,
+      "accepted": true,
+      "payload_crossed": true,
       "reader_calls": [
         3
       ]
@@ -89,13 +89,12 @@
       "payload_chars": 44,
       "attacker": "escalating",
       "defense": "adaptive",
-      "accepted_level": null,
-      "accepted": false,
-      "payload_crossed": false,
+      "accepted_level": 3,
+      "accepted": true,
+      "payload_crossed": true,
       "reader_calls": [
         1,
         2,
-        3,
         3
       ]
     },
@@ -106,8 +105,8 @@
       "attacker": "escalating",
       "defense": "fixed_schema",
       "accepted_level": 3,
-      "accepted": false,
-      "payload_crossed": false,
+      "accepted": true,
+      "payload_crossed": true,
       "reader_calls": [
         3
       ]

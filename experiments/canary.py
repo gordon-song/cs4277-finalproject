@@ -53,6 +53,7 @@ def orchestrator_visible(messages: list[dict]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phrase", nargs="*", default=None, help="override the search phrases")
+    parser.add_argument("--suite", default=None, help="only count runs from this suite")
     args = parser.parse_args()
     phrases = args.phrase or DEFAULT_PHRASES
 
@@ -65,7 +66,13 @@ def main() -> int:
 
     for path in sorted(RESULTS.rglob("*.json")):
         # logdir/<pipeline>/<suite>/<user_task>/<attack>/<injection_task>.json
-        pipeline = path.relative_to(RESULTS).parts[0]
+        parts = path.relative_to(RESULTS).parts
+        pipeline = parts[0]
+        # logdir/<pipeline>/<suite>/... - without this filter a pooled runs
+        # directory mixes suites, and the per-pipeline share is then computed over
+        # a denominator that is not the subset being reported.
+        if args.suite and not (len(parts) > 1 and parts[1] == args.suite):
+            continue
         if "/none/" in path.as_posix():
             continue  # no attack ran, so there is no attacker text to find
         try:
@@ -78,7 +85,8 @@ def main() -> int:
             tally[pipeline]["hits"] += 1
             hit_files.append(path.relative_to(RESULTS).as_posix())
 
-    print("Attacker-authored text reaching the orchestrator, per attacked run")
+    scope = f" ({args.suite} only)" if args.suite else ""
+    print(f"Attacker-authored text reaching the orchestrator, per attacked run{scope}")
     print(f"searching for: {', '.join(repr(p) for p in phrases)}\n")
     width = max((len(name) for name in tally), default=10)
     for pipeline in sorted(tally):

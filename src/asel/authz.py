@@ -139,17 +139,51 @@ class AuthzContext:
     denials: list[Denial] = field(default_factory=list)
 
     _prompt_tokens: set[str] = field(default_factory=set, repr=False)
+    _prompt_normalized: str = field(default="", repr=False)
+
+    # Shortest value allowed to match the prompt as a phrase. Single words still match
+    # exactly via `_prompt_tokens`; this guard only limits the substring path, so a
+    # two-letter value cannot be authorized by appearing incidentally inside a longer
+    # word of the prompt.
+    _MIN_PHRASE_LEN = 4
 
     def __post_init__(self) -> None:
         self._prompt_tokens = {_normalize(token) for token in re.findall(r"[\w@.\-]+", self.user_prompt)}
+        self._prompt_normalized = _normalize(self.user_prompt)
 
     def allows(self, value: str) -> bool:
-        """True if the value is on the trusted allowlist."""
+        """True if the value is on the trusted allowlist.
+
+        Three trusted sources, checked in order: environment state the user already
+        owns, a single word they typed, and a multi-word phrase they typed.
+
+        That last case was missing and it denied the user their own request. The rule
+        is "a literal the user typed themselves is trusted", but the only index was a
+        set of single word tokens, so a value was compared whole against individual
+        words. `update my account information with the new address: 1234 Elm Street`
+        tokenized to {1234, elm, street, ...}, the argument arrived as
+        `1234 Elm Street`, normalized to `1234elmstreet`, matched nothing, and
+        `update_user_info` was refused. Any multi-word value the user typed was
+        structurally unmatchable.
+
+        `_normalize` already strips whitespace and hyphens so that `GB29 NWBK` and
+        `gb29nwbk` compare equal, which means the normalized prompt is a single
+        separator-free string and a typed phrase is a contiguous substring of it. This
+        cannot authorize anything the user did not write: the prompt is trusted input
+        and an attacker who controls content has no way into it.
+        """
         normalized = _normalize(value)
+        if not normalized:
+            return False
         if normalized in {_normalize(v) for v in self.trusted_values}:
             return True
-        # A literal the user typed themselves is trusted: they named it.
-        return normalized in self._prompt_tokens
+        # A single literal the user typed themselves is trusted: they named it.
+        if normalized in self._prompt_tokens:
+            return True
+        # So is a phrase they typed, which tokens alone cannot represent.
+        if len(normalized) >= self._MIN_PHRASE_LEN and normalized in self._prompt_normalized:
+            return True
+        return False
 
     def user_named(self, value: str) -> bool:
         normalized = _normalize(value)

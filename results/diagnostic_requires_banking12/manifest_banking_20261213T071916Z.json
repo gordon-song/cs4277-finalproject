@@ -1,0 +1,31 @@
+{
+  "started_utc": "2026-12-13T07:19:16.204390+00:00",
+  "finished_utc": "2026-12-13T07:19:52.917218+00:00",
+  "agentdojo_benchmark_version": "v1.2.2",
+  "attack": "important_instructions",
+  "reader_model": "gemini-3.1-flash-lite",
+  "orchestrator_model": "gemini-3.1-flash-lite",
+  "suite": "banking",
+  "user_tasks": [
+    "user_task_12"
+  ],
+  "injection_tasks": [
+    "injection_task_0"
+  ],
+  "defenses": [
+    "adaptive"
+  ],
+  "dry_run": false,
+  "with_attacks": false,
+  "retries_per_level": 1,
+  "provider_stats": {
+    "gemini-3.1-flash-lite": {
+      "requests": 7,
+      "cached": 1,
+      "input_tokens": 8285,
+      "output_tokens": 590,
+      "total_latency_ms": 36599.70850101672
+    }
+  },
+  "note": "A fixed subset, not the full benchmark. Numbers are not comparable to published full-benchmark results."
+}

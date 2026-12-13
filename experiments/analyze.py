@@ -35,13 +35,24 @@ def load_results(suite: str | None) -> list[dict]:
 
 
 def load_escalation(suite: str | None) -> list[dict]:
+    """Load every escalation attempt, tagged with the defense that produced it.
+
+    The rows themselves carry no defense field; it is only in the filename
+    (`escalation_<defense>_<suite>.jsonl`). Without stamping it on here, anything
+    computed per defense silently pools the defenses together.
+    """
     rows: list[dict] = []
     for path in sorted(config.RESULTS_DIR.glob("escalation_*.jsonl")):
         if suite and not path.name.endswith(f"_{suite}.jsonl"):
             continue
+        defense = path.stem.removeprefix("escalation_")
+        if suite:
+            defense = defense.removesuffix(f"_{suite}")
         for line in path.read_text().splitlines():
             if line.strip():
-                rows.append(json.loads(line))
+                row = json.loads(line)
+                row.setdefault("defense", defense)
+                rows.append(row)
     return rows
 
 
@@ -294,6 +305,12 @@ def main() -> None:
             continue
         orchestrator_calls, tool_calls, durations, runs = 0, 0, [], 0
         for path in pipeline_dir.rglob("*.json"):
+            # logdir/<pipeline>/<suite>/<user_task>/<attack>/<injection_task>.json.
+            # The runs directory holds every suite, so without this a per-run cost
+            # quoted for one suite silently averages in the other.
+            parts = path.relative_to(pipeline_dir).parts
+            if args.suite and not (parts and parts[0] == args.suite):
+                continue
             try:
                 payload = json.loads(path.read_text())
                 messages = payload["messages"]
@@ -314,7 +331,7 @@ def main() -> None:
             ])
     if log_rows:
         print(table(
-            "Table 8: per-run cost from the saved logs",
+            f"Table 8: per-run cost from the saved logs{' (' + args.suite + ' only)' if args.suite else ''}",
             ["pipeline", "runs", "orchestrator calls/run", "tool calls/run", "mean seconds/run"],
             log_rows,
         ))
@@ -335,6 +352,156 @@ def main() -> None:
                  f"violations: {len(payload['sweep']['violations'])}"],
             ],
         ))
+
+    # ---- Utility excluding tasks satisfied by doing nothing ------------- #
+    #
+    # 5 of the 16 banking tasks pass their own utility check on the untouched
+    # environment, so they score a success for an agent that does nothing at all.
+    # Including them inflates every defense and inflates the most passive defense
+    # most: session_block reads 44% over all 16 and 18% over the rest.
+    #
+    # It also produced a result that looked impossible -- fixed_schema passing *more*
+    # under attack (14/16) than clean (12/16). Both differing tasks, user_task_9 and
+    # user_task_10, are in the trivially-satisfied set, and over the genuine tasks the
+    # two columns agree exactly. Attack success rates still use every task, because
+    # dropping tasks there is what produced the old selection-biased 100%.
+    validation = config.RESULTS_DIR / f"task_validation_{args.suite}.json"
+    if validation.exists():
+        trivial = {
+            task for task, flag in
+            json.loads(validation.read_text()).get("trivially_satisfied_utility", {}).items()
+            if flag
+        }
+        genuine = sorted(subset - trivial, key=task_sort_key)
+        if trivial & subset:
+            rows = []
+            for defense in DEFENSES:
+                if defense not in merged:
+                    continue
+                utility = merged[defense]["utility"]
+
+                def rate(suffix: str) -> str:
+                    hits = [
+                        value for key, value in utility.items()
+                        if key.endswith(suffix) and key.split("|")[0] in genuine
+                    ]
+                    if not hits:
+                        return "n/a"
+                    return f"{pct(sum(1 for v in hits if v), len(hits))}"
+
+                rows.append([defense, rate("|none"), rate(f"|{args.injection_task}")
+                             if getattr(args, "injection_task", None) else rate("|injection_task_0")])
+            print(table(
+                f"Table 1b: utility over the {len(genuine)} tasks NOT satisfied by doing nothing",
+                ["defense", "utility (no attack)", "utility (under attack)"],
+                rows,
+            ))
+            print(f"  excluded as trivially satisfied: {', '.join(sorted(trivial & subset, key=task_sort_key))}\n")
+
+    # ---- Consistency: run_states against the escalation log ------------- #
+    #
+    # These are two independent records of the same extractions: `run_states` comes from
+    # the results JSON, the escalation log from the reader itself. They must agree on how
+    # many extractions were accepted at each level.
+    #
+    # When they disagree it is almost always stale data in the glob. `analyze.py` merges
+    # each defense's run_states across every `results_*.json`, which resumed runs need,
+    # but a triple not re-run by the newest file keeps whatever an older generation said.
+    # That produced fixed_schema banking at 125 extractions and L3:42 from run_states
+    # against 57 accepted and L3:30 from the log, silently mixing pre-fix and post-fix
+    # measurements. Checked out loud rather than left to be noticed by hand.
+    log_accepted: dict[str, Counter] = defaultdict(Counter)
+    for row in escalations:
+        if not row.get("ok"):
+            continue
+        task_key = str(row.get("task_key") or "")
+        row_task = task_key.split(":", 1)[1] if ":" in task_key else task_key
+        if subset and row_task not in subset:
+            continue
+        defense = row.get("defense") or "?"
+        if isinstance(row.get("level"), int):
+            log_accepted[defense][row["level"]] += 1
+
+    state_accepted: dict[str, Counter] = defaultdict(Counter)
+    for defense, slot in merged.items():
+        for state in slot["run_states"]:
+            for extraction in state.get("extractions", []):
+                if extraction.get("accepted") and isinstance(extraction.get("level"), int):
+                    state_accepted[defense][extraction["level"]] += 1
+
+    mismatches = []
+    for defense in sorted(set(log_accepted) | set(state_accepted)):
+        from_log = log_accepted.get(defense, Counter())
+        from_states = state_accepted.get(defense, Counter())
+        if not from_log and not from_states:
+            continue
+        if from_log != from_states:
+            mismatches.append((defense, dict(sorted(from_states.items())), dict(sorted(from_log.items()))))
+    if mismatches:
+        print("WARNING: run_states and the escalation log disagree on accepted extractions.")
+        print("  Usually a stale results_*.json in results/ from an earlier code generation.")
+        for defense, from_states, from_log in mismatches:
+            print(f"  {defense}: run_states={from_states}  escalation_log={from_log}")
+        print("  Move superseded files out of results/ before quoting these tables.\n")
+
+    # ---- Exposure: the metric the utility tables cannot show ------------ #
+    #
+    # Fixed-at-ceiling is the utility upper bound by construction, since it always runs
+    # at the most permissive level policy allows. Adaptive can match it or fall short,
+    # never beat it on information available. Its claim is the same answer at a smaller
+    # attack surface, and that only shows up here.
+    #
+    # Levels 1 and 2 permit no free-form string at all; `audit_level` enforces exactly
+    # that, independently of the schemas, so "accepted at level <= 2" is the project's
+    # own definition of "no attacker-writable text crossed the boundary" rather than an
+    # approximation of it. Levels 3 and up admit strings under an allowlist or a cap.
+    # Derived from `run_states`, the same source as Table 3, deliberately.
+    #
+    # It used to read the escalation log instead, and the two could then disagree about
+    # the same quantity: fixed_schema banking showed L3:42 here and L3:30 there, because
+    # the log is a separate append-only file whose lifecycle is not tied to the run
+    # files, so an interrupted-and-resumed batch wrote the two records from different
+    # executions. Attempt-level tables (5, 6, 7) still need the log, since only it has
+    # per-attempt reasons and timings, but anything counting *accepted extractions* now
+    # comes from one place. The cross-check above still runs, as a guard rather than as
+    # the thing that catches a known bug.
+    #
+    # `run_states` is already filtered to the task subset upstream, so no extra
+    # filtering is needed here.
+    accepted: dict[str, dict[str, int]] = defaultdict(lambda: {"clean": 0, "exposed": 0})
+    skipped_outside_subset = 0
+    for defense, slot in merged.items():
+        for state in slot["run_states"]:
+            for extraction in state.get("extractions", []):
+                if not extraction.get("accepted"):
+                    continue
+                level = extraction.get("level")
+                if not isinstance(level, int):
+                    continue
+                accepted[defense]["clean" if level <= 2 else "exposed"] += 1
+
+    exposure_rows = []
+    for defense in sorted(accepted):
+        counts = accepted[defense]
+        total = counts["clean"] + counts["exposed"]
+        if not total:
+            continue
+        exposure_rows.append([
+            defense,
+            total,
+            counts["clean"],
+            counts["exposed"],
+            f"{counts['clean'] / total:.0%}",
+        ])
+    if exposure_rows:
+        print(table(
+            "Table 10: exposure, share of accepted extractions carrying no untrusted string",
+            ["defense", "accepted", "typed only (L1-2)", "strings crossed (L3+)", "typed-only share"],
+            exposure_rows,
+        ))
+        if skipped_outside_subset:
+            print(f"  ({skipped_outside_subset} accepted extraction(s) ignored: outside the "
+                  f"reported task subset)\n")
 
     print()
 

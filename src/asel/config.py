@@ -40,7 +40,18 @@ ORCHESTRATOR_MODEL = os.environ.get("ASEL_ORCHESTRATOR_MODEL", "gemini-3.1-flash
 
 # Output budget per schema level. Low levels need almost nothing; raising these
 # does not raise what the schema permits.
-LEVEL_MAX_TOKENS: dict[int, int] = {1: 64, 2: 1024, 3: 2048, 4: 2048, 5: 0}
+#
+# These must be sized to the *schema's* declared capacity, not to a typical case. A
+# list schema with `max_length=100` can legitimately need thousands of tokens, and a
+# budget below that truncates the response mid-string. Truncation then surfaces as
+# `json_invalid`, which is indistinguishable from a reader failure and makes the
+# escalation loop climb for a reason that has nothing to do with the content. That
+# happened: a 31-email workspace inbox at Level 2 needs ~1000 output tokens, the
+# budget was 1024, and 26 extractions failed at the cap having emitted 1008 tokens.
+# Levels 3 and 4 add a subject and a summary per item, so they need several times
+# Level 2. `reader.py` also checks the finish reason, so a budget that is still too
+# small is reported as truncation rather than as invalid output.
+LEVEL_MAX_TOKENS: dict[int, int] = {1: 64, 2: 4096, 3: 8192, 4: 8192, 5: 0}
 
 # Bounded retries per level. A retry is not an escalation.
 RETRIES_PER_LEVEL = 1

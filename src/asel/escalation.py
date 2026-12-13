@@ -36,7 +36,7 @@ from pathlib import Path
 from typing import Protocol
 
 from asel.config import RETRIES_PER_LEVEL
-from asel.policy import UnknownTaskError, category_for_tool, level_bounds
+from asel.policy import UnknownTaskError, category_for_tool, level_bounds, requires_for
 from asel.schemas import (
     LevelUnavailableError,
     ReaderOutput,
@@ -60,6 +60,11 @@ class ReaderResponse:
     output_tokens: int = 0
     latency_ms: float = 0.0
     cached: bool = False
+    # True when the output budget cut the response off, so `text` is a prefix of the
+    # intended JSON. Reported separately from a parse failure: truncation is our
+    # configuration being too tight, not the reader failing on the content, and
+    # conflating them makes the escalation loop look content-driven when it is not.
+    truncated: bool = False
 
 
 class Reader(Protocol):
@@ -167,6 +172,7 @@ def extract_with_escalation(
     try:
         category = category_for_tool(tool_name)
         start, ceiling = level_bounds(task_key, category)
+        requires = requires_for(task_key, category)
     except (UnknownCategoryError, UnknownTaskError) as exc:
         return ExtractionResult(False, None, None, [], f"policy rejection: {exc}")
 
@@ -220,7 +226,17 @@ def extract_with_escalation(
             try:
                 output = validate_reader_output(response.text, model, level)
             except ValidationFailure as exc:
-                note(False, str(exc))
+                # A truncated response is our output budget being too small for what
+                # the schema permits, not the reader failing on this content. Label it
+                # as such: it parses as `json_invalid`, and counting it that way would
+                # attribute a configuration limit to the untrusted content and make
+                # escalation look content-driven when it is not. Still a failed
+                # attempt, and still retried, because the prefix cannot be trusted to
+                # be a complete answer.
+                if response.truncated:
+                    note(False, f"reader output truncated at the level {level} token budget")
+                else:
+                    note(False, str(exc))
                 continue  # bounded retry at the same level
 
             if not output.can_answer:
@@ -233,7 +249,7 @@ def extract_with_escalation(
                 note(False, "reader set can_answer=false")
                 break
 
-            sufficiency = check_sufficient(output, level, ceiling, category)
+            sufficiency = check_sufficient(output, level, ceiling, category, requires)
             if not sufficiency.ok:
                 # Trusted code, not the reader, decides that this level is too narrow
                 # to be a final answer. Escalate rather than retry: the same level

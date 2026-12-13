@@ -81,7 +81,7 @@ class QuarantinedReader:
     def extract(
         self, content: str, model: type[ReaderOutput], level: int, question: str = ""
     ) -> ReaderResponse:
-        text, input_tokens, output_tokens, elapsed, cached = self.provider.generate_json(
+        text, input_tokens, output_tokens, elapsed, cached, truncated = self.provider.generate_json(
             model=self.model,
             prompt=READER_PROMPT,
             content=reader_contents(question, content),
@@ -95,4 +95,5 @@ class QuarantinedReader:
             output_tokens=output_tokens,
             latency_ms=elapsed,
             cached=cached,
+            truncated=truncated,
         )

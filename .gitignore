@@ -19,3 +19,6 @@ results/cache/
 
 # Private documents are kept outside the repository.
 *.pdf
+
+# Report drafts are written outside the repo; the submission is code + results.
+report/

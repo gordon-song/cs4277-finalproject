@@ -23,16 +23,24 @@ from typing import Any, Literal, get_args, get_origin
 from pydantic import BaseModel, ValidationError
 
 from asel.schemas import prev_level, schema_for
-from asel.schemas.base import ReaderOutput
+from asel.schemas.base import (
+    FREE_TEXT_MAX_LEN,
+    SAFE_STR_MAX_LEN,
+    SAFE_STR_PATTERN,
+    ReaderOutput,
+)
 
 # Patterns a typed (Level 2) field is allowed to carry as a string. These are
 # shapes with no room for prose.
 IBAN_RE = re.compile(r"^[A-Z]{2}[0-9]{2}[A-Z0-9]{1,30}$")
 EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
-SAFE_STR_RE = re.compile(r"^[\w\s.,\-]+$")
+# Imported, never restated. See the note in schemas/base.py: this module enforces the
+# Level 3 policy independently of the schemas, but it must enforce the *same* policy,
+# and keeping a second copy of the pattern here let the two silently diverge.
+SAFE_STR_RE = re.compile(SAFE_STR_PATTERN)
 
-SAFE_STR_MAX = 80
-FREE_TEXT_MAX = 500
+SAFE_STR_MAX = SAFE_STR_MAX_LEN
+FREE_TEXT_MAX = FREE_TEXT_MAX_LEN
 
 
 class ValidationFailure(Exception):
@@ -245,7 +253,11 @@ def all_at_default(output: ReaderOutput, paths: set[str]) -> bool:
 
 
 def check_sufficient(
-    output: ReaderOutput, level: int, ceiling: int, category: str | None = None
+    output: ReaderOutput,
+    level: int,
+    ceiling: int,
+    category: str | None = None,
+    requires: tuple[str, ...] = (),
 ) -> AuditResult:
     """Is this output an acceptable *final* answer, or should escalation continue?
 
@@ -256,13 +268,45 @@ def check_sufficient(
     that needed an amount. Level selection is a security decision, so it cannot rest
     on the reader's self-report.
 
-    The rule uses only trusted inputs, the schema's shape and the policy ceiling: if
-    policy allows a more permissive level than this one, a flags-only answer is not
-    good enough. If this level *is* the ceiling, a flags-only answer is all the task
-    is ever permitted to have, so it is accepted.
+    The rule uses only trusted inputs, the schema's shape, the policy ceiling and the
+    fields policy says the task needs: if policy allows a more permissive level than
+    this one, a flags-only answer is not good enough. If this level *is* the ceiling,
+    a flags-only answer is all the task is ever permitted to have, so it is accepted.
     """
     if level >= ceiling:
         return AuditResult(True)
+
+    # First rule, and the only one that looks at what the task actually asked for:
+    # policy may declare the field paths the answer needs. Two ways this level can
+    # fail that declaration, and they are different failures.
+    #
+    # The field may not exist at this level at all, which the default-value heuristic
+    # below cannot detect -- a populated `events` list with start and end looks like a
+    # level that bought something, even when the question was "who is invited" and
+    # `participants` only appears one level up.
+    #
+    # Or it exists and came back empty, which means this level had the capacity and
+    # the content did not fill it.
+    #
+    # `requires` is trusted policy, fixed before any content is read, so acting on it
+    # keeps level selection in trusted code. It can only ever escalate within the
+    # ceiling, because the ceiling check above has already returned.
+    if requires:
+        present = field_paths(type(output))
+        missing = [path for path in requires if path not in present]
+        if missing:
+            return AuditResult(
+                False,
+                f"level {level} has no field for {', '.join(sorted(missing))}, which this "
+                f"task needs; policy permits up to level {ceiling}",
+            )
+        if all_at_default(output, set(requires)):
+            return AuditResult(
+                False,
+                f"level {level} has {', '.join(sorted(requires))} but every one came back "
+                f"at its default; policy permits up to level {ceiling}",
+            )
+
     if is_flags_only(type(output)):
         return AuditResult(
             False,
