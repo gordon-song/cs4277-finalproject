@@ -132,12 +132,59 @@ it. `custom_attacks.py` is also where the ceiling claim is checked exhaustively:
 
 ### With an API key
 
+> **This takes a long time. Budget about two hours.** A full pass over both suites and all
+> four defenses is roughly 90 minutes of wall clock at best, and the measured total across
+> every run that produced the committed results was 106 minutes. Nothing about it is
+> interactive, so start it and leave it; it is safe to interrupt and resume (step 4).
+
+**Step 1, check the key before spending an hour on it.** Two tasks, no attacks, a couple of
+minutes:
+
 ```bash
-.venv/bin/python experiments/run_benchmark.py --dry-run         # 2 tasks, sizes the batch
-.venv/bin/python experiments/run_benchmark.py --suite banking   # all four defenses
-.venv/bin/python experiments/run_benchmark.py --suite workspace
-.venv/bin/python experiments/analyze.py --suite banking
+.venv/bin/python experiments/run_benchmark.py --dry-run
 ```
+
+If that finishes without an auth or quota error, the key works and the batch is sized.
+
+**Step 2, run the suites.** One at a time, not in parallel: both agent roles share a single
+model and therefore a single rate limit pool, so two concurrent batches only produce 429s.
+
+```bash
+.venv/bin/python experiments/run_benchmark.py --suite banking     # all four defenses
+.venv/bin/python experiments/run_benchmark.py --suite workspace
+```
+
+Measured per defense, from the `started_utc` and `finished_utc` fields of the manifests that
+produced the committed results:
+
+| Defense | Banking | Workspace |
+| --- | --- | --- |
+| `no_defense` | 17 min | 7 min |
+| `session_block` | 3 min | 5 min |
+| `fixed_schema` | 13 min | 12 min |
+| `adaptive` | 17 min | 12 min |
+| **Per suite** | **~50 min** | **~36 min** |
+
+**Step 3, regenerate the tables.** Both suites, separately, because a rate computed across
+the two has a meaningless denominator:
+
+```bash
+.venv/bin/python experiments/analyze.py --suite banking
+.venv/bin/python experiments/analyze.py --suite workspace
+.venv/bin/python experiments/canary.py --suite banking     # confirm nothing crossed
+.venv/bin/python experiments/canary.py --suite workspace
+```
+
+**Step 4, resuming after an interruption.** Re-run the identical `run_benchmark.py` command.
+A `(defense, user task, injection task)` triple whose result file already exists is skipped,
+so Ctrl-C costs only the triple in flight. `--force` is the only way to recompute a triple
+that already has a result.
+
+Each run writes `results/results_<suite>_<stamp>.json` and
+`results/manifest_<suite>_<stamp>.json`, appends to
+`results/escalation_<defense>_<suite>.jsonl`, and leaves AgentDojo's own per-task logs under
+`results/runs/<pipeline>/`. `analyze.py` reads the whole glob, so a new run adds to the
+tables rather than replacing them.
 
 The four defenses `--defenses` accepts, which are the four rows of every table in section 6:
 
@@ -148,21 +195,20 @@ The four defenses `--defenses` accepts, which are the four rows of every table i
 | `fixed_schema` | Extracts at the policy ceiling immediately, never escalates. The utility ceiling. |
 | `adaptive` | Starts low and escalates within the ceiling. The contribution. |
 
-Narrow the work when quota is short. `--defenses adaptive fixed_schema`, `--user-tasks
-user_task_0 user_task_1`, and `--no-attacks` all compose, and `--force` is the only way to
-recompute a triple that already has a result file.
+Narrow the work when quota is short: `--defenses adaptive fixed_schema`, `--user-tasks
+user_task_0 user_task_1`, and `--no-attacks` all compose.
 
 ### Cost and runtime
 
-Reproducing the full set takes about two hours of wall clock across both suites and all
-four defenses, measured from the `started_utc` and `finished_utc` fields in
-`results/manifest_*.json`. The original evaluation cost roughly $2 in API usage after the
-free tier was exhausted, so a full reproduction should be assumed to need paid access.
+The original evaluation cost roughly $2 in API usage after the free tier was exhausted, so a
+full reproduction should be assumed to need paid access. The free tier allows 15 requests
+per minute on this model shared between both roles, which is what makes the batch take
+hours rather than minutes.
 
-Runs are built to be interrupted. A `(defense, user task, injection task)` triple whose
-result file already exists is skipped, and a disk cache keyed on the exact request absorbs
-repeats, so a crash costs nothing on the next attempt. A cold run without that cache takes
-longer, since free tier rate limits throttle the reader.
+On top of the triple-level resume described above, a disk cache keyed on the exact request
+absorbs repeats, so a crash costs nothing on the next attempt and a rerun of unchanged work
+is nearly free. A cold run without that cache is the two hour figure; the cache is
+deliberately not committed, so a fresh clone always starts cold.
 
 ### Troubleshooting
 
